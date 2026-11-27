@@ -8,9 +8,9 @@ import {
   Modal,
 } from 'react-native';
 import { useRouter } from 'expo-router';
-import { SafeAreaView } from 'react-native-safe-area-context';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { LinearGradient } from 'expo-linear-gradient';
-import { Ionicons, MaterialCommunityIcons } from '@expo/vector-icons';
+import { Ionicons } from '@expo/vector-icons';
 import {
   GestureDetector,
   Gesture,
@@ -28,6 +28,7 @@ import Svg, {
   Polygon,
   Rect,
   Circle,
+  G,
   Defs,
   LinearGradient as SvgGradient,
   Stop,
@@ -46,6 +47,7 @@ const { width: SCREEN_WIDTH, height: SCREEN_HEIGHT } = Dimensions.get('window');
 
 export default function GameplayScreen() {
   const router = useRouter();
+  const insets = useSafeAreaInsets();
 
   // Store state & powers
   const equippedSkin = useGameStore((state) => state.equippedSkin);
@@ -53,25 +55,24 @@ export default function GameplayScreen() {
   const rewindUses = useGameStore((state) => state.rewindUses);
   const stealUses = useGameStore((state) => state.stealUses);
   const recordGameFinished = useGameStore((state) => state.recordGameFinished);
+  const addCoins = useGameStore((state) => state.addCoins);
 
-  // Local run stats for HUD
+  // Gameplay state
   const [gameState, setGameState] = useState(null);
   const [score, setScore] = useState(0);
   const [combo, setCombo] = useState(1);
   const [timeRemaining, setTimeRemaining] = useState(15.0);
   const [floatingBonus, setFloatingBonus] = useState(0);
   const [isPaused, setIsPaused] = useState(false);
-  const [isFrozen, setIsFrozen] = useState(false);
-  const [isRewinding, setIsRewinding] = useState(false);
 
-  // Remaining power counts during run
+  // Powers inventory for current run
   const [powersLeft, setPowersLeft] = useState({
     freeze: freezeUses,
     rewind: rewindUses,
     steal: stealUses,
   });
 
-  // Reanimated values for player smooth lane transition & screen shake
+  // Reanimated values for player smooth lane transition & effects
   const playerXAnim = useSharedValue(SCREEN_WIDTH / 2);
   const shakeX = useSharedValue(0);
   const freezeOverlayOpacity = useSharedValue(0);
@@ -80,12 +81,11 @@ export default function GameplayScreen() {
   const engineRef = useRef(null);
   const animFrameRef = useRef(null);
 
-  // Navigation to game over
+  // Game over handler
   const handleGameOver = (results) => {
     triggerHaptic('error');
     audio.playSfx('game_over');
 
-    // Record stats in store
     const { isNewRecord, coinsEarned } = recordGameFinished(results);
 
     setTimeout(() => {
@@ -100,13 +100,12 @@ export default function GameplayScreen() {
           coinsEarned,
         },
       });
-    }, 450);
+    }, 400);
   };
 
   const handleCrash = () => {
     triggerHaptic('heavy');
     audio.playSfx('crash');
-    // Screen shake
     shakeX.value = withSequence(
       withTiming(-14, { duration: 40 }),
       withTiming(14, { duration: 40 }),
@@ -123,8 +122,16 @@ export default function GameplayScreen() {
     setTimeout(() => setFloatingBonus(0), 700);
   };
 
-  // Initialize engine
+  const handleCoinCollected = () => {
+    triggerHaptic('light');
+    audio.playSfx('click');
+    addCoins(1);
+  };
+
+  // Initialize engine & background music
   useEffect(() => {
+    audio.startMusic();
+
     const engine = new GameEngine({
       screenWidth: SCREEN_WIDTH,
       screenHeight: SCREEN_HEIGHT,
@@ -134,28 +141,36 @@ export default function GameplayScreen() {
         setCombo(newCombo);
       },
       onTimeBonus: handleTimeBonus,
+      onCoinCollected: handleCoinCollected,
       onCrash: handleCrash,
     });
 
     engineRef.current = engine;
-    playerXAnim.value = engine.laneCenters[1]; // center lane
+    playerXAnim.value = engine.getPlayerX();
+    setGameState(engine.getState());
     engine.start();
 
-    // 60 FPS Game Loop
     let isMounted = true;
+    let lastUiUpdate = Date.now();
+
     const loop = () => {
       if (!isMounted) return;
       if (engineRef.current) {
         const state = engineRef.current.update();
-        setGameState({ ...state });
-        setTimeRemaining(state.timeRemaining);
-        setIsFrozen(state.isFrozen);
+        setGameState(state);
 
-        // Update player X animation target
+        // Update UI state at controlled intervals
+        const now = Date.now();
+        if (now - lastUiUpdate > 80) {
+          lastUiUpdate = now;
+          setTimeRemaining(state.timeRemaining);
+        }
+
+        // Smoothly interpolate player X position
         playerXAnim.value = withSpring(state.playerX, {
-          damping: 18,
-          stiffness: 240,
-          mass: 0.8,
+          damping: 20,
+          stiffness: 280,
+          mass: 0.6,
         });
       }
       animFrameRef.current = requestAnimationFrame(loop);
@@ -165,6 +180,7 @@ export default function GameplayScreen() {
 
     return () => {
       isMounted = false;
+      audio.stopMusic();
       if (animFrameRef.current) cancelAnimationFrame(animFrameRef.current);
     };
   }, []);
@@ -188,7 +204,7 @@ export default function GameplayScreen() {
     }
   };
 
-  // Swipe gesture detection
+  // Pan & tap gesture controls
   const swipeGesture = Gesture.Pan()
     .activeOffsetX([-15, 15])
     .onEnd((e) => {
@@ -199,12 +215,10 @@ export default function GameplayScreen() {
       }
     });
 
-  // Tap gesture detection (tap left third -> move left, tap right third -> move right)
   const tapGesture = Gesture.Tap().onEnd((e) => {
-    const tapX = e.x;
-    if (tapX < SCREEN_WIDTH * 0.4) {
+    if (e.x < SCREEN_WIDTH * 0.45) {
       runOnJS(shiftLeft)();
-    } else if (tapX > SCREEN_WIDTH * 0.6) {
+    } else if (e.x > SCREEN_WIDTH * 0.55) {
       runOnJS(shiftRight)();
     }
   });
@@ -234,12 +248,10 @@ export default function GameplayScreen() {
     const success = engineRef.current?.triggerRewind();
 
     if (success) {
-      setIsRewinding(true);
       rewindOverlayOpacity.value = withSequence(
         withTiming(0.8, { duration: 100 }),
         withTiming(0, { duration: 400 })
       );
-      setTimeout(() => setIsRewinding(false), 450);
     }
   };
 
@@ -271,7 +283,7 @@ export default function GameplayScreen() {
     router.replace('/home');
   };
 
-  // Reanimated style bindings
+  // Animated styles
   const animatedPlayerStyle = useAnimatedStyle(() => ({
     transform: [{ translateX: playerXAnim.value - 24 }],
   }));
@@ -288,10 +300,14 @@ export default function GameplayScreen() {
     opacity: rewindOverlayOpacity.value,
   }));
 
+  const yHorizon = SCREEN_HEIGHT * 0.12;
+  const yBottom = SCREEN_HEIGHT;
+  const playerY = yHorizon + 0.72 * (yBottom - yHorizon);
+
   return (
     <GestureDetector gesture={combinedGestures}>
       <Animated.View style={[styles.container, animatedContainerStyle]}>
-        {/* Background dark arcade nebula */}
+        {/* Background Dark Space Gradient */}
         <LinearGradient
           colors={['#040612', '#0A0F2B', '#050716']}
           style={StyleSheet.absoluteFillObject}
@@ -309,8 +325,8 @@ export default function GameplayScreen() {
 
               <SvgGradient id="laneLineGrad" x1="0%" y1="0%" x2="0%" y2="100%">
                 <Stop offset="0%" stopColor="transparent" stopOpacity="0" />
-                <Stop offset="40%" stopColor="#00F0FF" stopOpacity="0.4" />
-                <Stop offset="100%" stopColor="#00F0FF" stopOpacity="0.85" />
+                <Stop offset="30%" stopColor="#00F0FF" stopOpacity="0.4" />
+                <Stop offset="100%" stopColor="#00F0FF" stopOpacity="0.9" />
               </SvgGradient>
 
               <SvgGradient id="sideWallLeft" x1="0%" y1="0%" x2="100%" y2="0%">
@@ -327,98 +343,165 @@ export default function GameplayScreen() {
             {/* Receding Perspective Track Polygon */}
             <Polygon
               points={`
-                ${SCREEN_WIDTH * 0.28},${SCREEN_HEIGHT * 0.15}
-                ${SCREEN_WIDTH * 0.72},${SCREEN_HEIGHT * 0.15}
-                ${SCREEN_WIDTH * 0.94},${SCREEN_HEIGHT}
-                ${SCREEN_WIDTH * 0.06},${SCREEN_HEIGHT}
+                ${SCREEN_WIDTH * 0.30},${yHorizon}
+                ${SCREEN_WIDTH * 0.70},${yHorizon}
+                ${SCREEN_WIDTH * 0.94},${yBottom}
+                ${SCREEN_WIDTH * 0.06},${yBottom}
               `}
               fill="url(#trackGrad)"
             />
 
             {/* Side wall glow bands */}
             <Polygon
-              points={`0,0 ${SCREEN_WIDTH * 0.28},${SCREEN_HEIGHT * 0.15} ${SCREEN_WIDTH * 0.06},${SCREEN_HEIGHT} 0,${SCREEN_HEIGHT}`}
+              points={`0,0 ${SCREEN_WIDTH * 0.30},${yHorizon} ${SCREEN_WIDTH * 0.06},${yBottom} 0,${yBottom}`}
               fill="url(#sideWallLeft)"
             />
             <Polygon
-              points={`${SCREEN_WIDTH},0 ${SCREEN_WIDTH * 0.72},${SCREEN_HEIGHT * 0.15} ${SCREEN_WIDTH * 0.94},${SCREEN_HEIGHT} ${SCREEN_WIDTH},${SCREEN_HEIGHT}`}
+              points={`${SCREEN_WIDTH},0 ${SCREEN_WIDTH * 0.70},${yHorizon} ${SCREEN_WIDTH * 0.94},${yBottom} ${SCREEN_WIDTH},${yBottom}`}
               fill="url(#sideWallRight)"
             />
 
-            {/* Perspective Lane Dividers (2 dividing lines separating 3 lanes) */}
+            {/* Perspective Lane Dividers (Lane 0|1 and Lane 1|2) */}
             <Line
-              x1={SCREEN_WIDTH * 0.42}
-              y1={SCREEN_HEIGHT * 0.15}
-              x2={SCREEN_WIDTH * 0.35}
-              y2={SCREEN_HEIGHT}
+              x1={SCREEN_WIDTH * 0.433}
+              y1={yHorizon}
+              x2={SCREEN_WIDTH * 0.353}
+              y2={yBottom}
               stroke="url(#laneLineGrad)"
               strokeWidth="2.5"
             />
             <Line
-              x1={SCREEN_WIDTH * 0.58}
-              y1={SCREEN_HEIGHT * 0.15}
-              x2={SCREEN_WIDTH * 0.65}
-              y2={SCREEN_HEIGHT}
+              x1={SCREEN_WIDTH * 0.567}
+              y1={yHorizon}
+              x2={SCREEN_WIDTH * 0.647}
+              y2={yBottom}
               stroke="url(#laneLineGrad)"
               strokeWidth="2.5"
             />
 
             {/* Horizontal Grid speed lines */}
-            {[0.25, 0.38, 0.52, 0.67, 0.83].map((factor, idx) => (
-              <Line
-                key={idx}
-                x1={SCREEN_WIDTH * (0.28 - factor * 0.22)}
-                y1={SCREEN_HEIGHT * factor}
-                x2={SCREEN_WIDTH * (0.72 + factor * 0.22)}
-                y2={SCREEN_HEIGHT * factor}
-                stroke="#3B488C"
-                strokeWidth="1"
-                strokeOpacity={factor * 0.6}
-              />
-            ))}
+            {[0.18, 0.32, 0.48, 0.65, 0.82].map((t, idx) => {
+              const y = yHorizon + t * (yBottom - yHorizon);
+              const left = SCREEN_WIDTH * (0.30 + t * (0.06 - 0.30));
+              const right = SCREEN_WIDTH * (0.70 + t * (0.94 - 0.70));
+              return (
+                <Line
+                  key={idx}
+                  x1={left}
+                  y1={y}
+                  x2={right}
+                  y2={y}
+                  stroke="#3B488C"
+                  strokeWidth="1.2"
+                  strokeOpacity={0.25 + t * 0.5}
+                />
+              );
+            })}
           </Svg>
         </View>
 
         {/* Dynamic Obstacles & Collectibles on Track */}
         <View style={StyleSheet.absoluteFillObject} pointerEvents="none">
           <Svg width={SCREEN_WIDTH} height={SCREEN_HEIGHT}>
-            {/* Obstacles */}
+            {/* Obstacles (Neon Purple 3D Barriers) */}
             {gameState?.obstacles?.map((obs) => (
-              <React.Fragment key={obs.id}>
-                {/* 3D floating block obstacle with glowing neon bevel */}
+              <G key={obs.id}>
                 <Rect
                   x={obs.x - obs.width / 2}
                   y={obs.y - obs.height / 2}
                   width={obs.width}
                   height={obs.height}
-                  rx="8"
-                  fill="#5A0F8F"
+                  rx={6 * obs.scale}
+                  fill="#6B13A8"
                   stroke="#D946EF"
-                  strokeWidth="2.5"
+                  strokeWidth={2.5 * obs.scale}
                 />
-                {/* Top highlight bar */}
                 <Rect
                   x={obs.x - obs.width / 2 + 3}
                   y={obs.y - obs.height / 2 + 2}
                   width={obs.width - 6}
-                  height={6}
-                  rx="3"
-                  fill="#FF68F0"
+                  height={5 * obs.scale}
+                  rx={2}
+                  fill="#FF80F5"
                 />
-              </React.Fragment>
+              </G>
             ))}
 
-            {/* Collectibles */}
+            {/* Collectibles (Fragments, Coins, Steal Orbs) */}
             {gameState?.collectibles?.map((item) => (
-              <React.Fragment key={item.id}>
-                {item.type === 'fragment' ? (
-                  // +1s Glowing Fragment
-                  <>
+              <G key={item.id}>
+                {item.type === 'coin' ? (
+                  // Golden Coin
+                  <G>
                     <Circle
                       cx={item.x}
                       cy={item.y}
-                      r={item.radius + 6}
-                      fill="rgba(0, 255, 157, 0.25)"
+                      r={item.radius + 6 * item.scale}
+                      fill="rgba(255, 184, 0, 0.35)"
+                    />
+                    <Circle
+                      cx={item.x}
+                      cy={item.y}
+                      r={item.radius}
+                      fill="#FFD700"
+                      stroke="#FFA500"
+                      strokeWidth={2 * item.scale}
+                    />
+                    <Circle
+                      cx={item.x}
+                      cy={item.y}
+                      r={item.radius * 0.65}
+                      stroke="#FFB800"
+                      strokeWidth={1.5}
+                      fill="none"
+                    />
+                    <SvgText
+                      x={item.x}
+                      y={item.y + 4 * item.scale}
+                      fill="#7A4E00"
+                      fontSize={11 * item.scale}
+                      fontWeight="900"
+                      textAnchor="middle"
+                    >
+                      $
+                    </SvgText>
+                  </G>
+                ) : item.type === 'steal_orb' ? (
+                  // +5s Golden Steal Orb
+                  <G>
+                    <Circle
+                      cx={item.x}
+                      cy={item.y}
+                      r={item.radius + 8 * item.scale}
+                      fill="rgba(255, 184, 0, 0.4)"
+                    />
+                    <Circle
+                      cx={item.x}
+                      cy={item.y}
+                      r={item.radius}
+                      fill="#FF9900"
+                      stroke="#FFFFFF"
+                      strokeWidth={2 * item.scale}
+                    />
+                    <SvgText
+                      x={item.x}
+                      y={item.y + 4 * item.scale}
+                      fill="#070814"
+                      fontSize={11 * item.scale}
+                      fontWeight="900"
+                      textAnchor="middle"
+                    >
+                      +5s
+                    </SvgText>
+                  </G>
+                ) : (
+                  // +1s Glowing Emerald/Cyan Energy Fragment
+                  <G>
+                    <Circle
+                      cx={item.x}
+                      cy={item.y}
+                      r={item.radius + 7 * item.scale}
+                      fill="rgba(0, 255, 157, 0.3)"
                     />
                     <Circle
                       cx={item.x}
@@ -426,71 +509,21 @@ export default function GameplayScreen() {
                       r={item.radius}
                       fill="#00FF9D"
                       stroke="#FFFFFF"
-                      strokeWidth="1.5"
+                      strokeWidth={1.8 * item.scale}
                     />
                     <SvgText
                       x={item.x}
-                      y={item.y + 4}
+                      y={item.y + 4 * item.scale}
                       fill="#070814"
-                      fontSize="10"
+                      fontSize={11 * item.scale}
                       fontWeight="900"
                       textAnchor="middle"
                     >
                       +1s
                     </SvgText>
-                  </>
-                ) : item.type === 'steal_orb' ? (
-                  // +5s Golden Steal Orb
-                  <>
-                    <Circle
-                      cx={item.x}
-                      cy={item.y}
-                      r={item.radius + 8}
-                      fill="rgba(255, 184, 0, 0.35)"
-                    />
-                    <Circle
-                      cx={item.x}
-                      cy={item.y}
-                      r={item.radius}
-                      fill="#FFB800"
-                      stroke="#FFFFFF"
-                      strokeWidth="2"
-                    />
-                    <SvgText
-                      x={item.x}
-                      y={item.y + 4}
-                      fill="#070814"
-                      fontSize="11"
-                      fontWeight="900"
-                      textAnchor="middle"
-                    >
-                      +5s
-                    </SvgText>
-                  </>
-                ) : (
-                  // Gold Coin
-                  <>
-                    <Circle
-                      cx={item.x}
-                      cy={item.y}
-                      r={item.radius}
-                      fill="#FFD700"
-                      stroke="#FFA500"
-                      strokeWidth="2"
-                    />
-                    <SvgText
-                      x={item.x}
-                      y={item.y + 4}
-                      fill="#7A5200"
-                      fontSize="11"
-                      fontWeight="900"
-                      textAnchor="middle"
-                    >
-                      $
-                    </SvgText>
-                  </>
+                  </G>
                 )}
-              </React.Fragment>
+              </G>
             ))}
           </Svg>
         </View>
@@ -499,21 +532,29 @@ export default function GameplayScreen() {
         <Animated.View
           style={[
             styles.playerContainer,
-            { top: SCREEN_HEIGHT * 0.68 - 24 },
+            { top: playerY - 24 },
             animatedPlayerStyle,
           ]}
           pointerEvents="none"
         >
-          {/* Light trail beam */}
           <LinearGradient
-            colors={['transparent', 'rgba(0, 240, 255, 0.35)']}
+            colors={['transparent', 'rgba(0, 240, 255, 0.45)']}
             style={styles.playerTrail}
           />
           <EnergyOrb skinId={equippedSkin} size={48} animated={true} glow={true} />
         </Animated.View>
 
-        {/* HUD Overlay (Top & Bottom) */}
-        <SafeAreaView style={styles.hudOverlay} edges={['top', 'bottom']}>
+        {/* Pin HUD Layer strictly on top using absolute positioning & safe area */}
+        <View
+          style={[
+            styles.hudOverlay,
+            {
+              paddingTop: insets.top + 10,
+              paddingBottom: insets.bottom + 16,
+            },
+          ]}
+          pointerEvents="box-none"
+        >
           {/* Top HUD Row */}
           <View style={styles.topHudRow}>
             {/* Pause Button */}
@@ -521,7 +562,7 @@ export default function GameplayScreen() {
               <Ionicons name="pause" size={20} color={COLORS.cyan} />
             </Pressable>
 
-            {/* Circular Countdown Ring */}
+            {/* Center Circular Countdown Ring with floating bonus */}
             <GameTimer seconds={timeRemaining} floatingBonus={floatingBonus} />
 
             {/* Score & Combo */}
@@ -534,9 +575,9 @@ export default function GameplayScreen() {
             </View>
           </View>
 
-          {/* Bottom Time Powers Action Bar */}
+          {/* Bottom Powers Action Bar */}
           <View style={styles.bottomPowersBar}>
-            {/* Freeze Power */}
+            {/* Freeze */}
             <Pressable
               onPress={handleUseFreeze}
               disabled={powersLeft.freeze <= 0}
@@ -553,7 +594,7 @@ export default function GameplayScreen() {
               </View>
             </Pressable>
 
-            {/* Rewind Power */}
+            {/* Rewind */}
             <Pressable
               onPress={handleUseRewind}
               disabled={powersLeft.rewind <= 0}
@@ -570,7 +611,7 @@ export default function GameplayScreen() {
               </View>
             </Pressable>
 
-            {/* Steal Power */}
+            {/* Steal */}
             <Pressable
               onPress={handleUseSteal}
               disabled={powersLeft.steal <= 0}
@@ -587,9 +628,9 @@ export default function GameplayScreen() {
               </View>
             </Pressable>
           </View>
-        </SafeAreaView>
+        </View>
 
-        {/* Freeze Frost Overlay */}
+        {/* Freeze Screen Overlay */}
         <Animated.View
           style={[styles.fullscreenOverlay, styles.freezeOverlay, animatedFreezeOverlayStyle]}
           pointerEvents="none"
@@ -597,7 +638,7 @@ export default function GameplayScreen() {
           <Text style={styles.freezeBannerText}>TIME FROZEN</Text>
         </Animated.View>
 
-        {/* Rewind Time Warp Overlay */}
+        {/* Rewind Screen Overlay */}
         <Animated.View
           style={[styles.fullscreenOverlay, styles.rewindOverlay, animatedRewindOverlayStyle]}
           pointerEvents="none"
@@ -646,40 +687,43 @@ const styles = StyleSheet.create({
     height: 48,
     alignItems: 'center',
     justifyContent: 'center',
-    zIndex: 5,
+    zIndex: 10,
   },
   playerTrail: {
     position: 'absolute',
-    bottom: -40,
-    width: 24,
-    height: 40,
-    borderRadius: 12,
+    bottom: -36,
+    width: 22,
+    height: 36,
+    borderRadius: 11,
   },
   hudOverlay: {
-    flex: 1,
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    bottom: 0,
     justifyContent: 'space-between',
     paddingHorizontal: 20,
-    pointerEvents: 'box-none',
+    zIndex: 25,
   },
   topHudRow: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    marginTop: 8,
   },
   pauseBtn: {
-    width: 42,
-    height: 42,
-    borderRadius: 21,
-    backgroundColor: 'rgba(23, 29, 64, 0.75)',
-    borderWidth: 1.2,
+    width: 44,
+    height: 44,
+    borderRadius: 22,
+    backgroundColor: 'rgba(23, 29, 64, 0.85)',
+    borderWidth: 1.5,
     borderColor: 'rgba(0, 240, 255, 0.4)',
     alignItems: 'center',
     justifyContent: 'center',
   },
   scoreContainer: {
     alignItems: 'flex-end',
-    minWidth: 80,
+    minWidth: 84,
   },
   scoreLabel: {
     color: COLORS.textSecondary,
@@ -706,14 +750,13 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     justifyContent: 'center',
     alignItems: 'center',
-    paddingBottom: 16,
-    gap: 20,
+    gap: 22,
   },
   powerBtn: {
     width: 58,
     height: 58,
     borderRadius: 29,
-    backgroundColor: 'rgba(18, 23, 52, 0.88)',
+    backgroundColor: 'rgba(18, 23, 52, 0.9)',
     borderWidth: 1.5,
     alignItems: 'center',
     justifyContent: 'center',
