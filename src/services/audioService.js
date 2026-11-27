@@ -1,7 +1,7 @@
 import { Platform } from 'react-native';
 import { useGameStore } from '../store/gameStore';
 
-// Sound files
+// Sound asset files
 const SOUND_ASSETS = {
   click: require('../../assets/sounds/click.wav'),
   coin: require('../../assets/sounds/coin.wav'),
@@ -18,7 +18,8 @@ class AudioService {
     this.players = {};
     this.bgmPlayer = null;
     this.isInitialized = false;
-    this.createAudioPlayer = null;
+    this.expoAudio = null;
+    this.isBgmPlaying = false;
   }
 
   async init() {
@@ -26,34 +27,54 @@ class AudioService {
     try {
       if (Platform.OS !== 'web') {
         const expoAudio = require('expo-audio');
-        if (expoAudio && expoAudio.createAudioPlayer) {
-          this.createAudioPlayer = expoAudio.createAudioPlayer;
+        if (expoAudio) {
+          this.expoAudio = expoAudio;
 
-          // Preload sound effect players
-          for (const [key, asset] of Object.entries(SOUND_ASSETS)) {
+          // Configure audio mode for game playback
+          if (expoAudio.setAudioModeAsync) {
             try {
-              this.players[key] = this.createAudioPlayer(asset);
+              await expoAudio.setAudioModeAsync({
+                playsInSilentMode: true,
+                shouldPlayInBackground: false,
+                interruptionMode: 'mixWithOthers',
+              });
             } catch (err) {
-              // Ignore individual sound preload error
+              console.warn('AudioMode set warning:', err);
             }
           }
 
-          // Preload background music player
-          try {
-            this.bgmPlayer = this.createAudioPlayer(BGM_ASSET, {
-              keepAudioSessionActive: true,
-            });
-            if (this.bgmPlayer) {
-              this.bgmPlayer.loop = true;
+          // Preload sound effects
+          if (expoAudio.createAudioPlayer) {
+            for (const [key, asset] of Object.entries(SOUND_ASSETS)) {
+              try {
+                this.players[key] = expoAudio.createAudioPlayer(asset, {
+                  downloadFirst: true,
+                });
+              } catch (err) {
+                // Ignore individual sound preload error
+              }
             }
-          } catch (err) {
-            // Ignore bgm preload error
+
+            // Preload background music player
+            try {
+              this.bgmPlayer = expoAudio.createAudioPlayer(BGM_ASSET, {
+                downloadFirst: true,
+                keepAudioSessionActive: true,
+              });
+              if (this.bgmPlayer) {
+                this.bgmPlayer.loop = true;
+                this.bgmPlayer.volume = 0.65;
+              }
+            } catch (err) {
+              console.warn('BGM player preload error:', err);
+            }
           }
         }
       }
       this.isInitialized = true;
     } catch (e) {
       console.warn('AudioService init fallback:', e);
+      this.isInitialized = true;
     }
   }
 
@@ -61,21 +82,48 @@ class AudioService {
     const isSoundEnabled = useGameStore.getState().soundEnabled;
     if (!isSoundEnabled) return;
 
+    if (!this.isInitialized) {
+      await this.init();
+    }
+
+    // Map aliases
+    let soundKey = type;
+    if (soundKey === 'lane_switch') soundKey = 'click';
+    if (soundKey === 'game_over') soundKey = 'crash';
+
     // 1. Native player via expo-audio
-    if (this.players[type]) {
+    const player = this.players[soundKey];
+    if (player) {
       try {
-        const player = this.players[type];
-        player.seekTo(0);
+        if (player.seekTo) {
+          player.seekTo(0).catch(() => {});
+        }
+        player.volume = 0.9;
         player.play();
+        return;
+      } catch (err) {
+        // Fallback
+      }
+    }
+
+    // Lazy instantiate if player didn't exist
+    if (this.expoAudio?.createAudioPlayer && SOUND_ASSETS[soundKey]) {
+      try {
+        const newPlayer = this.expoAudio.createAudioPlayer(SOUND_ASSETS[soundKey], {
+          downloadFirst: true,
+        });
+        this.players[soundKey] = newPlayer;
+        newPlayer.volume = 0.9;
+        newPlayer.play();
         return;
       } catch (err) {
         // Fallback to web synth
       }
     }
 
-    // 2. Instant zero-latency Web Audio Synthesizer (for Web or fallback)
+    // 2. Web Audio Synthesizer (for Web or fallback)
     if (typeof window !== 'undefined' && window.AudioContext) {
-      this.playWebSynth(type);
+      this.playWebSynth(soundKey);
     }
   }
 
@@ -83,10 +131,32 @@ class AudioService {
     const isMusicEnabled = useGameStore.getState().musicEnabled;
     if (!isMusicEnabled) return;
 
+    if (!this.isInitialized) {
+      await this.init();
+    }
+
+    // Lazy instantiate BGM player if needed
+    if (!this.bgmPlayer && this.expoAudio?.createAudioPlayer) {
+      try {
+        this.bgmPlayer = this.expoAudio.createAudioPlayer(BGM_ASSET, {
+          downloadFirst: true,
+          keepAudioSessionActive: true,
+        });
+        if (this.bgmPlayer) {
+          this.bgmPlayer.loop = true;
+          this.bgmPlayer.volume = 0.65;
+        }
+      } catch (err) {
+        console.warn('BGM player creation error:', err);
+      }
+    }
+
     if (this.bgmPlayer) {
       try {
         this.bgmPlayer.loop = true;
+        this.bgmPlayer.volume = 0.65;
         this.bgmPlayer.play();
+        this.isBgmPlaying = true;
         return;
       } catch (err) {
         console.warn('BGM play error:', err);
@@ -96,10 +166,12 @@ class AudioService {
     // Web Audio Synthesizer looping background music
     if (typeof window !== 'undefined' && window.AudioContext) {
       this.startWebBgm();
+      this.isBgmPlaying = true;
     }
   }
 
   stopMusic() {
+    this.isBgmPlaying = false;
     if (this.bgmPlayer) {
       try {
         this.bgmPlayer.pause();

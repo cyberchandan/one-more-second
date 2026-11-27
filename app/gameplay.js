@@ -26,13 +26,9 @@ import Animated, {
 import Svg, {
   Line,
   Polygon,
-  Rect,
-  Circle,
-  G,
   Defs,
   LinearGradient as SvgGradient,
   Stop,
-  Text as SvgText,
 } from 'react-native-svg';
 import { COLORS } from '../src/constants/theme';
 import { useGameStore } from '../src/store/gameStore';
@@ -63,6 +59,8 @@ export default function GameplayScreen() {
   const [combo, setCombo] = useState(1);
   const [timeRemaining, setTimeRemaining] = useState(15.0);
   const [floatingBonus, setFloatingBonus] = useState(0);
+  const [showTimeBanner, setShowTimeBanner] = useState(false);
+  const [particles, setParticles] = useState([]);
   const [isPaused, setIsPaused] = useState(false);
 
   // Powers inventory for current run
@@ -72,9 +70,15 @@ export default function GameplayScreen() {
     steal: stealUses,
   });
 
+  // Track perspective bounds
+  const yHorizon = SCREEN_HEIGHT * 0.14;
+  const yBottom = SCREEN_HEIGHT * 0.94;
+  const playerY = yHorizon + 0.72 * (yBottom - yHorizon);
+
   // Reanimated values for player smooth lane transition & effects
   const playerXAnim = useSharedValue(SCREEN_WIDTH / 2);
   const shakeX = useSharedValue(0);
+  const redFlashOpacity = useSharedValue(0);
   const freezeOverlayOpacity = useSharedValue(0);
   const rewindOverlayOpacity = useSharedValue(0);
 
@@ -100,18 +104,27 @@ export default function GameplayScreen() {
           coinsEarned,
         },
       });
-    }, 400);
+    }, 450);
   };
 
   const handleCrash = () => {
     triggerHaptic('heavy');
     audio.playSfx('crash');
+
+    // Intense screen shake on impact
     shakeX.value = withSequence(
-      withTiming(-14, { duration: 40 }),
-      withTiming(14, { duration: 40 }),
-      withTiming(-8, { duration: 40 }),
-      withTiming(8, { duration: 40 }),
-      withTiming(0, { duration: 40 })
+      withTiming(-22, { duration: 35 }),
+      withTiming(22, { duration: 35 }),
+      withTiming(-14, { duration: 35 }),
+      withTiming(14, { duration: 35 }),
+      withTiming(0, { duration: 35 })
+    );
+
+    // Red screen flash on collision
+    redFlashOpacity.value = withSequence(
+      withTiming(0.85, { duration: 50 }),
+      withTiming(0.4, { duration: 220 }),
+      withTiming(0, { duration: 150 })
     );
   };
 
@@ -119,12 +132,28 @@ export default function GameplayScreen() {
     triggerHaptic('medium');
     audio.playSfx('fragment');
     setFloatingBonus(bonus);
-    setTimeout(() => setFloatingBonus(0), 700);
+    setShowTimeBanner(true);
+    setTimeout(() => setFloatingBonus(0), 750);
+    setTimeout(() => setShowTimeBanner(false), 800);
+
+    // Spawn green sparkle particles bursting outward from player position
+    const pX = engineRef.current?.getPlayerX() || SCREEN_WIDTH / 2;
+    const newSparks = Array.from({ length: 8 }, (_, i) => {
+      const angle = (i * Math.PI * 2) / 8;
+      const dist = Math.random() * 32 + 20;
+      return {
+        id: `spark_${Date.now()}_${i}`,
+        x: pX + Math.cos(angle) * dist,
+        y: playerY + Math.sin(angle) * dist,
+      };
+    });
+    setParticles(newSparks);
+    setTimeout(() => setParticles([]), 380);
   };
 
   const handleCoinCollected = () => {
     triggerHaptic('light');
-    audio.playSfx('click');
+    audio.playSfx('coin');
     addCoins(1);
   };
 
@@ -151,24 +180,26 @@ export default function GameplayScreen() {
     engine.start();
 
     let isMounted = true;
-    let lastUiUpdate = Date.now();
+    let lastRenderCommit = 0;
 
     const loop = () => {
       if (!isMounted) return;
-      if (engineRef.current) {
+      if (engineRef.current && !engineRef.current.isPaused && !engineRef.current.isGameOver) {
+        // Ticks physics and entity positions every frame
         const state = engineRef.current.update();
-        setGameState(state);
 
-        // Update UI state at controlled intervals
+        // Commit state updates at ~33 FPS to avoid React 19 microtask scheduler starvation
         const now = Date.now();
-        if (now - lastUiUpdate > 80) {
-          lastUiUpdate = now;
+        if (now - lastRenderCommit >= 30) {
+          lastRenderCommit = now;
+          setGameState(state);
           setTimeRemaining(state.timeRemaining);
+          setScore(state.score);
         }
 
-        // Smoothly interpolate player X position
+        // Smoothly interpolate player X position on UI thread via Reanimated
         playerXAnim.value = withSpring(state.playerX, {
-          damping: 20,
+          damping: 22,
           stiffness: 280,
           mass: 0.6,
         });
@@ -292,6 +323,10 @@ export default function GameplayScreen() {
     transform: [{ translateX: shakeX.value }],
   }));
 
+  const animatedRedFlashStyle = useAnimatedStyle(() => ({
+    opacity: redFlashOpacity.value,
+  }));
+
   const animatedFreezeOverlayStyle = useAnimatedStyle(() => ({
     opacity: freezeOverlayOpacity.value,
   }));
@@ -300,9 +335,7 @@ export default function GameplayScreen() {
     opacity: rewindOverlayOpacity.value,
   }));
 
-  const yHorizon = SCREEN_HEIGHT * 0.12;
-  const yBottom = SCREEN_HEIGHT;
-  const playerY = yHorizon + 0.72 * (yBottom - yHorizon);
+  const playerCurrentX = engineRef.current?.getPlayerX() || SCREEN_WIDTH / 2;
 
   return (
     <GestureDetector gesture={combinedGestures}>
@@ -353,11 +386,11 @@ export default function GameplayScreen() {
 
             {/* Side wall glow bands */}
             <Polygon
-              points={`0,0 ${SCREEN_WIDTH * 0.30},${yHorizon} ${SCREEN_WIDTH * 0.06},${yBottom} 0,${yBottom}`}
+              points={`0,0 ${SCREEN_WIDTH * 0.30},${yHorizon} ${SCREEN_WIDTH * 0.06},${yBottom} 0,${SCREEN_HEIGHT}`}
               fill="url(#sideWallLeft)"
             />
             <Polygon
-              points={`${SCREEN_WIDTH},0 ${SCREEN_WIDTH * 0.70},${yHorizon} ${SCREEN_WIDTH * 0.94},${yBottom} ${SCREEN_WIDTH},${yBottom}`}
+              points={`${SCREEN_WIDTH},0 ${SCREEN_WIDTH * 0.70},${yHorizon} ${SCREEN_WIDTH * 0.94},${yBottom} ${SCREEN_WIDTH},${SCREEN_HEIGHT}`}
               fill="url(#sideWallRight)"
             />
 
@@ -380,7 +413,7 @@ export default function GameplayScreen() {
             />
 
             {/* Horizontal Grid speed lines */}
-            {[0.18, 0.32, 0.48, 0.65, 0.82].map((t, idx) => {
+            {[0.16, 0.32, 0.48, 0.65, 0.82].map((t, idx) => {
               const y = yHorizon + t * (yBottom - yHorizon);
               const left = SCREEN_WIDTH * (0.30 + t * (0.06 - 0.30));
               const right = SCREEN_WIDTH * (0.70 + t * (0.94 - 0.70));
@@ -400,132 +433,228 @@ export default function GameplayScreen() {
           </Svg>
         </View>
 
-        {/* Dynamic Obstacles & Collectibles on Track */}
-        <View style={StyleSheet.absoluteFillObject} pointerEvents="none">
-          <Svg width={SCREEN_WIDTH} height={SCREEN_HEIGHT}>
-            {/* Obstacles (Neon Purple 3D Barriers) */}
-            {gameState?.obstacles?.map((obs) => (
-              <G key={obs.id}>
-                <Rect
-                  x={obs.x - obs.width / 2}
-                  y={obs.y - obs.height / 2}
-                  width={obs.width}
-                  height={obs.height}
-                  rx={6 * obs.scale}
-                  fill="#6B13A8"
-                  stroke="#D946EF"
-                  strokeWidth={2.5 * obs.scale}
+        {/* Dynamic Obstacles & Collectibles on Track (Explicit View Container) */}
+        <View
+          style={{
+            position: 'absolute',
+            top: 0,
+            left: 0,
+            width: SCREEN_WIDTH,
+            height: SCREEN_HEIGHT,
+            zIndex: 10,
+          }}
+          pointerEvents="none"
+        >
+          {/* 1. DANGEROUS RED OBSTACLES (3D Neon Laser Barriers) */}
+          {gameState?.obstacles?.map((obs) => {
+            const obsScale = obs.scale;
+            const width = obs.width;
+            const height = obs.height;
+            return (
+              <View
+                key={obs.id}
+                style={{
+                  position: 'absolute',
+                  left: Math.round(obs.x - width / 2),
+                  top: Math.round(obs.y - height / 2),
+                  width,
+                  height,
+                  borderRadius: Math.max(4, Math.round(7 * obsScale)),
+                  borderWidth: Math.max(2, Math.round(3 * obsScale)),
+                  borderColor: '#FF1744',
+                  backgroundColor: '#D50000',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  zIndex: Math.round(obs.progressY * 100),
+                }}
+              >
+                {/* Red Warning Outer Aura Glow */}
+                <View
+                  style={{
+                    position: 'absolute',
+                    top: -5,
+                    left: -5,
+                    right: -5,
+                    bottom: -5,
+                    borderRadius: Math.max(8, Math.round(11 * obsScale)),
+                    backgroundColor: 'rgba(255, 23, 68, 0.28)',
+                  }}
                 />
-                <Rect
-                  x={obs.x - obs.width / 2 + 3}
-                  y={obs.y - obs.height / 2 + 2}
-                  width={obs.width - 6}
-                  height={5 * obs.scale}
-                  rx={2}
-                  fill="#FF80F5"
-                />
-              </G>
-            ))}
 
-            {/* Collectibles (Fragments, Coins, Steal Orbs) */}
-            {gameState?.collectibles?.map((item) => (
-              <G key={item.id}>
-                {item.type === 'coin' ? (
-                  // Golden Coin
-                  <G>
-                    <Circle
-                      cx={item.x}
-                      cy={item.y}
-                      r={item.radius + 6 * item.scale}
-                      fill="rgba(255, 184, 0, 0.35)"
-                    />
-                    <Circle
-                      cx={item.x}
-                      cy={item.y}
-                      r={item.radius}
-                      fill="#FFD700"
-                      stroke="#FFA500"
-                      strokeWidth={2 * item.scale}
-                    />
-                    <Circle
-                      cx={item.x}
-                      cy={item.y}
-                      r={item.radius * 0.65}
-                      stroke="#FFB800"
-                      strokeWidth={1.5}
-                      fill="none"
-                    />
-                    <SvgText
-                      x={item.x}
-                      y={item.y + 4 * item.scale}
-                      fill="#7A4E00"
-                      fontSize={11 * item.scale}
-                      fontWeight="900"
-                      textAnchor="middle"
-                    >
-                      $
-                    </SvgText>
-                  </G>
-                ) : item.type === 'steal_orb' ? (
-                  // +5s Golden Steal Orb
-                  <G>
-                    <Circle
-                      cx={item.x}
-                      cy={item.y}
-                      r={item.radius + 8 * item.scale}
-                      fill="rgba(255, 184, 0, 0.4)"
-                    />
-                    <Circle
-                      cx={item.x}
-                      cy={item.y}
-                      r={item.radius}
-                      fill="#FF9900"
-                      stroke="#FFFFFF"
-                      strokeWidth={2 * item.scale}
-                    />
-                    <SvgText
-                      x={item.x}
-                      y={item.y + 4 * item.scale}
-                      fill="#070814"
-                      fontSize={11 * item.scale}
-                      fontWeight="900"
-                      textAnchor="middle"
-                    >
-                      +5s
-                    </SvgText>
-                  </G>
-                ) : (
-                  // +1s Glowing Emerald/Cyan Energy Fragment
-                  <G>
-                    <Circle
-                      cx={item.x}
-                      cy={item.y}
-                      r={item.radius + 7 * item.scale}
-                      fill="rgba(0, 255, 157, 0.3)"
-                    />
-                    <Circle
-                      cx={item.x}
-                      cy={item.y}
-                      r={item.radius}
-                      fill="#00FF9D"
-                      stroke="#FFFFFF"
-                      strokeWidth={1.8 * item.scale}
-                    />
-                    <SvgText
-                      x={item.x}
-                      y={item.y + 4 * item.scale}
-                      fill="#070814"
-                      fontSize={11 * item.scale}
-                      fontWeight="900"
-                      textAnchor="middle"
-                    >
-                      +1s
-                    </SvgText>
-                  </G>
-                )}
-              </G>
-            ))}
-          </Svg>
+                {/* Top 3D Neon Laser Bevel Bar */}
+                <View
+                  style={{
+                    position: 'absolute',
+                    top: 2,
+                    left: 2,
+                    right: 2,
+                    height: Math.max(3, Math.round(5 * obsScale)),
+                    backgroundColor: '#FF8A80',
+                    borderRadius: 2,
+                  }}
+                />
+
+                {/* Center Danger Icon & text */}
+                <Text
+                  style={{
+                    color: '#FFFFFF',
+                    fontSize: Math.max(8, Math.round(11 * obsScale)),
+                    fontWeight: '900',
+                    letterSpacing: 1.5,
+                  }}
+                >
+                  DANGER
+                </Text>
+              </View>
+            );
+          })}
+
+          {/* 2. ENERGY COLLECTIBLES & GOLD COINS */}
+          {gameState?.collectibles?.map((item) => {
+            const itemScale = item.scale;
+            const size = item.baseSize;
+
+            if (item.type === 'coin') {
+              // Golden Arcade Coin
+              const coinSize = Math.round(size * 0.88);
+              return (
+                <View
+                  key={item.id}
+                  style={{
+                    position: 'absolute',
+                    left: Math.round(item.x - coinSize / 2),
+                    top: Math.round(item.y - coinSize / 2),
+                    width: coinSize,
+                    height: coinSize,
+                    borderRadius: Math.round(coinSize / 2),
+                    backgroundColor: '#FFB800',
+                    borderColor: '#FFE082',
+                    borderWidth: Math.max(1.5, Math.round(2 * itemScale)),
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    zIndex: Math.round(item.progressY * 100),
+                  }}
+                >
+                  {/* Outer Golden Halo */}
+                  <View
+                    style={{
+                      position: 'absolute',
+                      width: Math.round(coinSize + 8 * itemScale),
+                      height: Math.round(coinSize + 8 * itemScale),
+                      borderRadius: Math.round((coinSize + 8 * itemScale) / 2),
+                      backgroundColor: 'rgba(255, 184, 0, 0.3)',
+                    }}
+                  />
+                  <Text
+                    style={{
+                      color: '#7A4300',
+                      fontWeight: '900',
+                      fontSize: Math.max(8, Math.round(13 * itemScale)),
+                      textAlign: 'center',
+                    }}
+                  >
+                    $
+                  </Text>
+                </View>
+              );
+            }
+
+            // PRIMARY: GREEN GLOWING 3D ENERGY CRYSTAL (+1 Second)
+            const diamondSize = Math.round(size * 0.72);
+            return (
+              <View
+                key={item.id}
+                style={{
+                  position: 'absolute',
+                  left: Math.round(item.x - size / 2),
+                  top: Math.round(item.y - size / 2),
+                  width: size,
+                  height: size,
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  zIndex: Math.round(item.progressY * 100),
+                }}
+              >
+                {/* Floating "+1s" Badge Above Crystal */}
+                <View
+                  style={{
+                    position: 'absolute',
+                    top: -Math.round(20 * itemScale),
+                    backgroundColor: '#00E676',
+                    borderRadius: 8,
+                    paddingHorizontal: Math.max(4, Math.round(6 * itemScale)),
+                    paddingVertical: Math.max(1, Math.round(2 * itemScale)),
+                    borderWidth: 1,
+                    borderColor: '#FFFFFF',
+                  }}
+                >
+                  <Text
+                    style={{
+                      color: '#031F10',
+                      fontSize: Math.max(8, Math.round(11 * itemScale)),
+                      fontWeight: '900',
+                    }}
+                  >
+                    +1s
+                  </Text>
+                </View>
+
+                {/* Bright Green Outer Glow Halo */}
+                <View
+                  style={{
+                    position: 'absolute',
+                    width: Math.round(size * 1.35),
+                    height: Math.round(size * 1.35),
+                    borderRadius: Math.round((size * 1.35) / 2),
+                    backgroundColor: 'rgba(0, 255, 110, 0.32)',
+                  }}
+                />
+
+                {/* 45-degree Rotated 3D Crystal Diamond */}
+                <View
+                  style={{
+                    width: diamondSize,
+                    height: diamondSize,
+                    transform: [{ rotate: '45deg' }],
+                    borderRadius: Math.max(3, Math.round(5 * itemScale)),
+                    borderWidth: Math.max(2, Math.round(2.6 * itemScale)),
+                    borderColor: '#E8FFF3',
+                    backgroundColor: '#00E676',
+                  }}
+                >
+                  {/* Specular Facet Reflection */}
+                  <View
+                    style={{
+                      position: 'absolute',
+                      top: 2,
+                      left: 2,
+                      width: '45%',
+                      height: '45%',
+                      backgroundColor: 'rgba(255, 255, 255, 0.85)',
+                      borderRadius: 2,
+                    }}
+                  />
+                </View>
+              </View>
+            );
+          })}
+
+          {/* Collection Sparkle Particles */}
+          {particles.map((p) => (
+            <View
+              key={p.id}
+              style={{
+                position: 'absolute',
+                left: p.x,
+                top: p.y,
+                width: 7,
+                height: 7,
+                borderRadius: 3.5,
+                backgroundColor: '#00FF88',
+                zIndex: 95,
+              }}
+            />
+          ))}
         </View>
 
         {/* Player Energy Orb */}
@@ -543,6 +672,32 @@ export default function GameplayScreen() {
           />
           <EnergyOrb skinId={equippedSkin} size={48} animated={true} glow={true} />
         </Animated.View>
+
+        {/* Real-time "DANGER!" Warning Badge when approaching Red Obstacle */}
+        {gameState?.isApproachingDanger && (
+          <View
+            style={[
+              styles.dangerWarningPill,
+              { top: playerY - 72, left: playerCurrentX - 48 },
+            ]}
+            pointerEvents="none"
+          >
+            <Text style={styles.dangerWarningText}>⚠️ DANGER!</Text>
+          </View>
+        )}
+
+        {/* Floating "+1 SECOND" Energy Collection Feedback Banner */}
+        {showTimeBanner && (
+          <View
+            style={[
+              styles.plusOneSecondBanner,
+              { top: playerY - 76, left: playerCurrentX - 58 },
+            ]}
+            pointerEvents="none"
+          >
+            <Text style={styles.plusOneSecondText}>+1 SECOND</Text>
+          </View>
+        )}
 
         {/* Pin HUD Layer strictly on top using absolute positioning & safe area */}
         <View
@@ -630,6 +785,12 @@ export default function GameplayScreen() {
           </View>
         </View>
 
+        {/* Fullscreen Red Flash on Crash */}
+        <Animated.View
+          style={[styles.fullscreenOverlay, styles.redFlashOverlay, animatedRedFlashStyle]}
+          pointerEvents="none"
+        />
+
         {/* Freeze Screen Overlay */}
         <Animated.View
           style={[styles.fullscreenOverlay, styles.freezeOverlay, animatedFreezeOverlayStyle]}
@@ -687,7 +848,7 @@ const styles = StyleSheet.create({
     height: 48,
     alignItems: 'center',
     justifyContent: 'center',
-    zIndex: 10,
+    zIndex: 20,
   },
   playerTrail: {
     position: 'absolute',
@@ -695,6 +856,48 @@ const styles = StyleSheet.create({
     width: 22,
     height: 36,
     borderRadius: 11,
+  },
+  dangerWarningPill: {
+    position: 'absolute',
+    backgroundColor: '#FF1744',
+    paddingHorizontal: 12,
+    paddingVertical: 4,
+    borderRadius: 14,
+    borderWidth: 1.5,
+    borderColor: '#FFFFFF',
+    shadowColor: '#FF1744',
+    shadowOffset: { width: 0, height: 0 },
+    shadowOpacity: 1,
+    shadowRadius: 10,
+    elevation: 10,
+    zIndex: 30,
+  },
+  dangerWarningText: {
+    color: '#FFFFFF',
+    fontSize: 12,
+    fontWeight: '900',
+    letterSpacing: 1.2,
+  },
+  plusOneSecondBanner: {
+    position: 'absolute',
+    backgroundColor: '#00E676',
+    paddingHorizontal: 14,
+    paddingVertical: 5,
+    borderRadius: 14,
+    borderWidth: 1.5,
+    borderColor: '#FFFFFF',
+    shadowColor: '#00FF66',
+    shadowOffset: { width: 0, height: 0 },
+    shadowOpacity: 1,
+    shadowRadius: 12,
+    elevation: 10,
+    zIndex: 30,
+  },
+  plusOneSecondText: {
+    color: '#031F10',
+    fontSize: 13,
+    fontWeight: '900',
+    letterSpacing: 1.2,
   },
   hudOverlay: {
     position: 'absolute',
@@ -704,7 +907,7 @@ const styles = StyleSheet.create({
     bottom: 0,
     justifyContent: 'space-between',
     paddingHorizontal: 20,
-    zIndex: 25,
+    zIndex: 40,
   },
   topHudRow: {
     flexDirection: 'row',
@@ -814,10 +1017,15 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
+  redFlashOverlay: {
+    backgroundColor: 'rgba(255, 23, 68, 0.55)',
+    zIndex: 50,
+  },
   freezeOverlay: {
     backgroundColor: 'rgba(0, 240, 255, 0.25)',
     borderWidth: 6,
     borderColor: '#00F0FF',
+    zIndex: 50,
   },
   freezeBannerText: {
     color: '#FFFFFF',
@@ -832,6 +1040,7 @@ const styles = StyleSheet.create({
     backgroundColor: 'rgba(217, 70, 239, 0.3)',
     borderWidth: 6,
     borderColor: '#D946EF',
+    zIndex: 50,
   },
   rewindBannerText: {
     color: '#FFFFFF',
@@ -848,6 +1057,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     padding: 24,
+    zIndex: 60,
   },
   modalContent: {
     width: '100%',

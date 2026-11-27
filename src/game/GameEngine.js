@@ -16,9 +16,9 @@ export class GameEngine {
     this.onCoinCollected = onCoinCollected;
     this.onCrash = onCrash;
 
-    // Track perspective bounds
-    this.yHorizon = this.height * 0.12;
-    this.yBottom = this.height;
+    // Track perspective bounds (matching track polygon in UI)
+    this.yHorizon = this.height * 0.14;
+    this.yBottom = this.height * 0.94;
     this.playerProgressY = 0.72; // Player sits at 72% down the track
     this.playerY = this.yHorizon + this.playerProgressY * (this.yBottom - this.yHorizon);
 
@@ -33,16 +33,19 @@ export class GameEngine {
   getPerspective(lane, progressY) {
     const t = Math.max(0, Math.min(1.2, progressY));
     const y = this.yHorizon + t * (this.yBottom - this.yHorizon);
-    
-    // Track bounds at progress t
+
+    // Receding track bounds matching SVG track
     const leftEdge = this.width * (0.30 + t * (0.06 - 0.30));
     const rightEdge = this.width * (0.70 + t * (0.94 - 0.70));
     const trackWidth = rightEdge - leftEdge;
     const laneWidth = trackWidth / 3;
 
-    // Center of the requested lane
-    const x = leftEdge + laneWidth * (lane + 0.5);
-    const scale = 0.32 + t * 0.68;
+    // Center of lane (clamped safely)
+    const clampedLane = Math.max(0, Math.min(2, lane));
+    const x = leftEdge + laneWidth * (clampedLane + 0.5);
+
+    // Scale from 0.42 at horizon to 1.0 at player (0.72) and 1.25 past player
+    const scale = 0.42 + t * 0.72;
 
     return { x, y, scale, laneWidth };
   }
@@ -65,11 +68,12 @@ export class GameEngine {
     this.coinsCollected = 0;
     this.timeEarned = 0;
 
-    // Progression & speed (progress per second down track)
-    this.speed = 0.38; // progresses 38% of track per second
-    this.spawnTimer = 0;
-    this.spawnInterval = 0.85; // seconds between wave spawns
+    // Progression & continuous wave spacing
+    this.speed = 0.28; // comfortable arcade drop speed (28% of track per second)
     this.difficultyTier = 1;
+    this.waveSpacing = 0.22; // distance in progressY between wave rows
+    this.progressSinceLastWave = 0;
+    this.waveCounter = 0;
 
     // Active entities
     this.obstacles = [];
@@ -84,36 +88,133 @@ export class GameEngine {
 
     this.lastFrameTime = null;
 
-    // Pre-populate track with initial coins & fragments so track is never empty
-    this.prepopulateTrack();
+    // Pre-populate waves exactly matching reference image
+    this.prepopulateWaves();
   }
 
-  prepopulateTrack() {
-    // Initial friendly wave of +1s fragment and coins
-    this.collectibles.push({
-      id: 'init_frag_1',
-      lane: 1,
-      progressY: 0.32,
-      type: 'fragment',
-    });
-    this.collectibles.push({
-      id: 'init_coin_1',
+  // Pre-spawn 3 waves across the track at startup matching screenshot media_1795799339760_042ed5cb.png
+  prepopulateWaves() {
+    // Wave 1 (closest, at progressY: 0.54):
+    // Left: Purple Block. Center: Green "+1s" Orb. Right: Purple Block.
+    this.obstacles.push({
+      id: 'init_obs_left',
       lane: 0,
-      progressY: 0.46,
-      type: 'coin',
+      progressY: 0.54,
+      type: 'purple_block',
     });
     this.collectibles.push({
-      id: 'init_frag_2',
-      lane: 2,
-      progressY: 0.58,
-      type: 'fragment',
-    });
-    this.collectibles.push({
-      id: 'init_coin_2',
+      id: 'init_orb_center',
       lane: 1,
-      progressY: 0.18,
+      progressY: 0.54,
+      type: 'green_orb', // +1s
+    });
+    this.obstacles.push({
+      id: 'init_obs_right',
+      lane: 2,
+      progressY: 0.54,
+      type: 'purple_block',
+    });
+
+    // Wave 2 (mid distance, at progressY: 0.34):
+    // Center: Blue Diamond Crystal. Right: Blue Diamond Crystal.
+    this.collectibles.push({
+      id: 'init_cryst_center',
+      lane: 1,
+      progressY: 0.34,
+      type: 'blue_crystal',
+    });
+    this.collectibles.push({
+      id: 'init_cryst_right',
+      lane: 2,
+      progressY: 0.34,
+      type: 'blue_crystal',
+    });
+
+    // Wave 3 (upper track, at progressY: 0.14):
+    // Left: Purple Block. Center: Green "+1s" Orb. Right: Coin.
+    this.obstacles.push({
+      id: 'init_obs_far_left',
+      lane: 0,
+      progressY: 0.14,
+      type: 'purple_block',
+    });
+    this.collectibles.push({
+      id: 'init_orb_far_center',
+      lane: 1,
+      progressY: 0.14,
+      type: 'green_orb',
+    });
+    this.collectibles.push({
+      id: 'init_coin_far_right',
+      lane: 2,
+      progressY: 0.14,
       type: 'coin',
     });
+
+    this.progressSinceLastWave = 0.14;
+  }
+
+  // Spawn a wave row ensuring fair patterns and visible loot
+  spawnWaveRow(progressY) {
+    this.waveCounter += 1;
+    const rowId = `w_${this.waveCounter}_${Date.now().toString(36)}`;
+
+    // Pattern selection:
+    // 65% chance: 1 Purple 3D Block in random lane, other 2 lanes have Green Orb and Blue Crystal
+    // 35% chance: 2 Purple 3D Blocks with 1 open lane containing a Green Orb or Blue Crystal
+    const isDoubleObstacle = Math.random() < 0.35 && this.waveCounter > 3;
+
+    if (isDoubleObstacle) {
+      // 1 safe lane
+      const safeLane = Math.floor(Math.random() * 3);
+      const blockedLanes = [0, 1, 2].filter((l) => l !== safeLane);
+
+      blockedLanes.forEach((lane) => {
+        this.obstacles.push({
+          id: `obs_${rowId}_${lane}`,
+          lane,
+          progressY,
+          type: 'purple_block',
+        });
+      });
+
+      // Safe lane has Green "+1s" Orb
+      this.collectibles.push({
+        id: `orb_${rowId}_${safeLane}`,
+        lane: safeLane,
+        progressY,
+        type: 'green_orb',
+      });
+    } else {
+      // 1 obstacle lane
+      const obstacleLane = Math.floor(Math.random() * 3);
+      this.obstacles.push({
+        id: `obs_${rowId}_${obstacleLane}`,
+        lane: obstacleLane,
+        progressY,
+        type: 'purple_block',
+      });
+
+      // Other 2 lanes:
+      const openLanes = [0, 1, 2].filter((l) => l !== obstacleLane);
+
+      // Lane A: Green "+1s" Energy Orb
+      this.collectibles.push({
+        id: `orb_${rowId}_${openLanes[0]}`,
+        lane: openLanes[0],
+        progressY,
+        type: 'green_orb',
+      });
+
+      // Lane B: Blue Diamond Crystal (or coin)
+      const typeB = Math.random() < 0.65 ? 'blue_crystal' : 'coin';
+      this.collectibles.push({
+        id: `cryst_${rowId}_${openLanes[1]}`,
+        lane: openLanes[1],
+        progressY,
+        type: typeB,
+      });
+    }
   }
 
   start() {
@@ -200,7 +301,7 @@ export class GameEngine {
       effectiveDt = 0;
     }
 
-    // 1. Timers
+    // 1. Timers & Survival
     if (effectiveDt > 0) {
       this.timeRemaining -= dt;
       this.survivalTime += dt;
@@ -214,12 +315,12 @@ export class GameEngine {
       return this.getState();
     }
 
-    // 2. Progression (Every 20 seconds)
+    // 2. Progression & Speed curve (Every 20 seconds)
     const currentTier = Math.floor(this.survivalTime / 20) + 1;
     if (currentTier !== this.difficultyTier) {
       this.difficultyTier = currentTier;
-      this.speed = Math.min(0.75, 0.38 + (this.difficultyTier - 1) * 0.05);
-      this.spawnInterval = Math.max(0.60, 0.85 - (this.difficultyTier - 1) * 0.04);
+      this.speed = Math.min(0.55, 0.28 + (this.difficultyTier - 1) * 0.03);
+      this.waveSpacing = Math.max(0.18, 0.22 - (this.difficultyTier - 1) * 0.008);
     }
 
     // 3. Move Entities Down Track
@@ -233,7 +334,7 @@ export class GameEngine {
 
         if (obs.progressY > 1.05) {
           this.obstacles.splice(i, 1);
-          this.score += 20; // bonus for dodging
+          this.score += 25; // bonus for dodging
         }
       }
 
@@ -244,94 +345,37 @@ export class GameEngine {
 
         if (item.progressY > 1.05) {
           this.collectibles.splice(i, 1);
-          if (item.type === 'fragment') {
+          if (item.type === 'green_orb') {
             this.combo = Math.max(1, this.combo - 1);
           }
         }
       }
 
-      // 4. Wave Spawner
-      this.spawnTimer += effectiveDt;
-      if (this.spawnTimer >= this.spawnInterval) {
-        this.spawnTimer = 0;
-        this.spawnWave();
+      // Continuous Wave Spawner: advance distance and spawn next row
+      this.progressSinceLastWave += progressDelta;
+      if (this.progressSinceLastWave >= this.waveSpacing) {
+        this.progressSinceLastWave = 0;
+        this.spawnWaveRow(0.02);
       }
     }
 
-    // 5. Collision & Pickup Checks
+    // 4. Collision & Pickup Checks
     this.checkCollisions();
 
-    // 6. Record history for Rewind
+    // 5. Record history for Rewind
     this.recordHistory();
 
     return this.getState();
   }
 
-  spawnWave() {
-    const laneChoices = [0, 1, 2];
-
-    // Determine obstacle lanes (1 obstacle, or 2 at higher tiers)
-    let obstacleLanes = [];
-    if (this.difficultyTier >= 3 && Math.random() < 0.35) {
-      const safeLane = Math.floor(Math.random() * 3);
-      obstacleLanes = laneChoices.filter((l) => l !== safeLane);
-    } else if (Math.random() < 0.70) {
-      obstacleLanes = [Math.floor(Math.random() * 3)];
-    }
-
-    // Spawn obstacles at horizon (progressY = 0)
-    obstacleLanes.forEach((lane) => {
-      this.obstacles.push({
-        id: `obs_${Date.now()}_${Math.random()}`,
-        lane,
-        progressY: 0,
-      });
-    });
-
-    // Spawn Collectibles in open lanes
-    const openLanes = laneChoices.filter((l) => !obstacleLanes.includes(l));
-    if (openLanes.length > 0) {
-      const collectLane = openLanes[Math.floor(Math.random() * openLanes.length)];
-      
-      const rand = Math.random();
-      let type = 'fragment';
-      if (rand < 0.40) {
-        type = 'coin'; // 40% chance gold coin
-      } else if (rand < 0.50) {
-        type = 'steal_orb'; // 10% chance steal orb
-      } else {
-        type = 'fragment'; // 50% chance +1s fragment
-      }
-
-      this.collectibles.push({
-        id: `col_${Date.now()}_${Math.random()}`,
-        lane: collectLane,
-        progressY: -0.05,
-        type,
-      });
-
-      // Bonus coin on secondary open lane
-      const otherOpen = openLanes.filter((l) => l !== collectLane);
-      if (otherOpen.length > 0 && Math.random() < 0.60) {
-        this.collectibles.push({
-          id: `coin_${Date.now()}_${Math.random()}`,
-          lane: otherOpen[0],
-          progressY: -0.08,
-          type: 'coin',
-        });
-      }
-    }
-  }
-
   checkCollisions() {
     const playerProgress = this.playerProgressY;
-    const hitThreshold = 0.05; // ~5% progress window
 
-    // Check Obstacles
+    // Check Obstacles (Neon Purple 3D Barriers)
     for (let i = 0; i < this.obstacles.length; i++) {
       const obs = this.obstacles[i];
       if (obs.lane === this.playerLane) {
-        if (Math.abs(obs.progressY - playerProgress) < hitThreshold) {
+        if (obs.progressY >= playerProgress - 0.05 && obs.progressY <= playerProgress + 0.06) {
           if (this.onCrash) this.onCrash();
           this.endGame('collision');
           return;
@@ -339,11 +383,11 @@ export class GameEngine {
       }
     }
 
-    // Check Collectibles
+    // Check Collectibles (Green Orbs, Blue Crystals & Coins)
     for (let i = this.collectibles.length - 1; i >= 0; i--) {
       const item = this.collectibles[i];
       if (item.lane === this.playerLane) {
-        if (Math.abs(item.progressY - playerProgress) < hitThreshold) {
+        if (item.progressY >= playerProgress - 0.08 && item.progressY <= playerProgress + 0.08) {
           this.collectItem(item);
           this.collectibles.splice(i, 1);
         }
@@ -352,23 +396,30 @@ export class GameEngine {
   }
 
   collectItem(item) {
-    if (item.type === 'fragment') {
+    if (item.type === 'green_orb') {
       const bonus = 1.0;
       this.timeRemaining += bonus;
       this.timeEarned += bonus;
       this.fragmentsCollected += 1;
       this.combo = Math.min(8, this.combo + 1);
-      this.score += 25 * this.combo;
+      this.score += 50 * this.combo;
+      if (this.onTimeBonus) this.onTimeBonus(bonus);
+    } else if (item.type === 'blue_crystal') {
+      const bonus = 0.5;
+      this.timeRemaining += bonus;
+      this.timeEarned += bonus;
+      this.fragmentsCollected += 1;
+      this.score += 75 * this.combo;
       if (this.onTimeBonus) this.onTimeBonus(bonus);
     } else if (item.type === 'steal_orb') {
       const bonus = 5.0;
       this.timeRemaining += bonus;
       this.timeEarned += bonus;
-      this.score += 100 * this.combo;
+      this.score += 150 * this.combo;
       if (this.onTimeBonus) this.onTimeBonus(bonus);
     } else if (item.type === 'coin') {
       this.coinsCollected += 1;
-      this.score += 50;
+      this.score += 30;
       if (this.onCoinCollected) this.onCoinCollected();
     }
 
@@ -408,7 +459,7 @@ export class GameEngine {
   getState() {
     const playerPos = this.getPerspective(this.playerLane, this.playerProgressY);
 
-    // Calculate perspective for all obstacles
+    // Calculate perspective for all obstacles (Neon Purple 3D Blocks)
     const projectedObstacles = this.obstacles.map((obs) => {
       const p = this.getPerspective(obs.lane, obs.progressY);
       return {
@@ -416,22 +467,28 @@ export class GameEngine {
         x: p.x,
         y: p.y,
         scale: p.scale,
-        width: p.laneWidth * 0.78,
-        height: 28 * p.scale,
+        width: Math.round(p.laneWidth * 0.88),
+        height: Math.round(Math.max(22, 34 * p.scale)),
       };
     });
 
     // Calculate perspective for all collectibles
     const projectedCollectibles = this.collectibles.map((item) => {
       const p = this.getPerspective(item.lane, item.progressY);
+      const isOrb = item.type === 'green_orb';
       return {
         ...item,
         x: p.x,
         y: p.y,
         scale: p.scale,
-        radius: 18 * p.scale,
+        baseSize: Math.round(Math.max(isOrb ? 30 : 26, (isOrb ? 46 : 40) * p.scale)),
       };
     });
+
+    // Check if player is currently in danger (purple obstacle approaching in player's lane)
+    const isApproachingDanger = this.obstacles.some(
+      (obs) => obs.lane === this.playerLane && obs.progressY >= 0.38 && obs.progressY <= 0.68
+    );
 
     return {
       playerLane: this.playerLane,
@@ -447,6 +504,7 @@ export class GameEngine {
       speed: this.speed,
       freezeRemaining: this.freezeRemaining,
       isFrozen: this.freezeRemaining > 0,
+      isApproachingDanger,
       obstacles: projectedObstacles,
       collectibles: projectedCollectibles,
     };
