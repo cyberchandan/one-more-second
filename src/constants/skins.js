@@ -1,0 +1,81 @@
+export const SKINS = [
+  {
+    id: 'cyber-core',
+    name: 'Cyber Core',
+    rarity: 'Epic',
+    rarityColor: '#A855F7',
+    cost: 0,
+    isDefault: true,
+    primaryColor: '#00F0FF',
+    secondaryColor: '#0070F3',
+    glowColor: 'rgba(0, 240, 255, 0.8)',
+    trailColor: '#00F0FF',
+    pattern: 'lattice',
+    description: 'Futuristic high-energy orb with pulsing electromagnetic flux lines.'
+  },
+  {
+    id: 'solar-flare',
+    name: 'Solar Flare',
+    rarity: 'Rare',
+    rarityColor: '#FF9900',
+    cost: 1500,
+    primaryColor: '#FFB800',
+    secondaryColor: '#FF4400',
+    glowColor: 'rgba(255, 140, 0, 0.8)',
+    trailColor: '#FF9900',
+    pattern: 'radiant',
+    description: 'Forged in stellar core, radiating extreme plasma heat.'
+  },
+  {
+    id: 'void-crystal',
+    name: 'Void Crystal',
+    rarity: 'Epic',
+    rarityColor: '#A855F7',
+    cost: 2500,
+    primaryColor: '#D946EF',
+    secondaryColor: '#7928CA',
+    glowColor: 'rgba(217, 70, 239, 0.8)',
+    trailColor: '#D946EF',
+    pattern: 'crystal',
+    description: 'Resonates with dark energy from the edge of the universe.'
+  },
+  {
+    id: 'terra-matrix',
+    name: 'Terra Matrix',
+    rarity: 'Rare',
+    rarityColor: '#00C2FF',
+    cost: 3000,
+    primaryColor: '#00F0FF',
+    secondaryColor: '#10B981',
+    glowColor: 'rgba(0, 240, 255, 0.75)',
+    trailColor: '#00F0FF',
+    pattern: 'matrix',
+    description: 'Geometric computational lattice with self-stabilizing shields.'
+  },
+  {
+    id: 'emerald-pulse',
+    name: 'Emerald Pulse',
+    rarity: 'Legendary',
+    rarityColor: '#00FF9D',
+    cost: 4000,
+    primaryColor: '#00FF9D',
+    secondaryColor: '#059669',
+    glowColor: 'rgba(0, 255, 157, 0.85)',
+    trailColor: '#00FF9D',
+    pattern: 'hex',
+    description: 'Harnesses raw chronological time-dilation frequency.'
+  },
+  {
+    id: 'nebula-vortex',
+    name: 'Nebula Vortex',
+    rarity: 'Mythic',
+    rarityColor: '#FF2A85',
+    cost: 5000,
+    primaryColor: '#FF2A85',
+    secondaryColor: '#9333EA',
+    glowColor: 'rgba(255, 42, 133, 0.85)',
+    trailColor: '#FF2A85',
+    pattern: 'swirl',
+    description: 'Ancient celestial vortex bending space-time fabric around it.'
+  }
+];
